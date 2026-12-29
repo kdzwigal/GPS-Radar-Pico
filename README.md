@@ -13,7 +13,7 @@ I originally built this device for my wife while working as a truck driver so sh
 
 <p align="center">
   <img src="20260422_145841.jpg" alt="Assembled GPS Radar prototype in a translucent 3D-printed enclosure glowing green" width="48%" />
-  <img src="20260422_145844.jpg" alt="Close-up of the SH1106 OLED displaying GPS distance, speed, azimuth, and coordinates" width="48%" />
+  <img src="20260422_145844.jpg" alt="Close-up of the SH1106 OLED displaying GPS distance, speed, and azimuth (coordinates masked)" width="48%" />
 </p>
 
 ---
@@ -26,11 +26,13 @@ I originally built this device for my wife while working as a truck driver so sh
   - **Amber / Orange** — `10–40 km`
   - **Red** — `> 40 km`
   - **Breathing pulse** when target speed exceeds `2 km/h`, steady dim glow when stationary.
+- **Persistent error indication & auto-reconnect:** Keeps the red error icon visible on API/network failures (without hammering the server), enforces a 5-second HTTP timeout with guaranteed socket cleanup, and automatically reconnects if Wi-Fi drops.
 - **Pixel-art status icons & globe animation:** Custom 8×8 matrix icons for Wi-Fi connection, errors, and target switching, plus a periodic rotating wireframe globe animation every 6 minutes.
-- **Target switching button:** Debounced hardware button on `GP15` toggles between two tracked Traccar device IDs (`APP` = `3`, `GPS` = `1`) and triggers an immediate refresh.
-- **Built-in Wi-Fi captive setup portal:** If `config.json` has no SSID or Wi-Fi connection times out after 15 seconds, the Pico W launches an Access Point (`picosetup` / `password` at `192.168.4.1`) with a web form—including a browser **Geolocation** button to populate home coordinates—saves `config.json`, and reboots automatically.
-- **Geodesic calculations on-device:** Uses the Haversine formula (`R = 6371 km`) for distance, spherical forward bearing for azimuth, and converts Traccar speeds from knots to km/h (`× 1.852`).
-- **3D-printable enclosure:** Includes the CAD model (`obudowa radaru poprawiona.step`) designed to act as a soft diffuser for the 8×8 LED matrix.
+- **Configurable targets & button switching:** Defaults to Traccar device ID `1` (`GPS`) so a fresh single-device setup works immediately. A debounced push button on `GP15` cycles through all targets defined in `config.json`.
+- **Built-in Wi-Fi captive setup portal:** If `config.json` has no SSID/API URL or Wi-Fi times out after 15 seconds, the Pico W launches an Access Point (`picosetup` / `password` at `http://192.168.4.1`) with an HTML configuration form (preserving existing secrets if left blank), saves `config.json`, and reboots.
+- **Optional API authentication:** Supports `X-API-Key` header verification (timing-safe comparison in `server/server.js`).
+- **Geodesic calculations on-device:** Haversine formula (`R = 6371 km`, clamped for numeric safety) for distance, spherical forward bearing for azimuth, and knots-to-km/h conversion (`× 1.852`).
+- **3D-printable enclosure:** Includes the CAD model (`obudowa radaru poprawiona.step`) designed as a diffuser for the 8×8 LED matrix.
 
 ---
 
@@ -38,9 +40,9 @@ I originally built this device for my wife while working as a truck driver so sh
 
 ```mermaid
 flowchart LR
-    T["GPS Tracker / Traccar Client App"] -->|TCP 5013 / 5023| TR["Traccar Server (Ubuntu VPS)"]
+    T["Traccar Client App (TCP 5055) / GPS Tracker (5013 / 5023)"] --> TR["Traccar Server (Ubuntu VPS)"]
     TR -->|JDBC| PG["PostgreSQL (tc_positions)"]
-    PG -->|SQL Query| API["Node.js Express API (:3000, PM2)"]
+    PG -->|SQL Query| API["Express API (server/server.js, :3000, PM2)"]
     API -->|"GET /api/pozycja/:deviceId (every 10 s)"| PICO["Raspberry Pi Pico W (MicroPython)"]
     PICO -->|I2C0 GP4/GP5| OLED["SH1106 128x64 OLED"]
     PICO -->|GPIO GP2| LED["8x8 WS2812B LED Matrix"]
@@ -55,7 +57,7 @@ flowchart LR
 - **Raspberry Pi Pico W** (MicroPython)
 - **SH1106 128×64 OLED display** (I²C, address `0x3C`)
 - **8×8 WS2812B RGB LED matrix** (64 NeoPixels)
-- **Momentary push button** (optional, switches between tracked devices)
+- **Momentary push button** (optional, cycles through tracked targets)
 - **Translucent 3D-printed enclosure** (`obudowa radaru poprawiona.step`)
 
 ### Pinout
@@ -71,7 +73,10 @@ flowchart LR
 | Pin 20 (`GP15`) | Push button → `GND` | Target switch (`PULL_UP`, debounced in `main.py`) |
 | Onboard `LED` | — | Wi-Fi & fetch heartbeat indicator |
 
-> **Note:** Make sure all grounds (`GND`) are tied together. The WS2812B matrix is powered from `VBUS` (5 V USB) while its data line is driven directly from Pico W `GP2` (3.3 V).
+### Power & Electrical Notes
+- **Use a 5 V / 2 A (or higher) USB power supply.** At ~55% brightness in orange/red pulsing mode, 64 WS2812B LEDs can draw **~0.8–1.1 A**, which can brown out or reset the Pico W on a 500 mA laptop USB port.
+- Tie **all grounds (`GND`) together**.
+- For best signal integrity and longevity, add an optional **330–470 Ω series resistor** on the `GP2 → DIN` line (and optionally a 3.3 V → 5 V level shifter if you notice flickering).
 
 ---
 
@@ -79,16 +84,18 @@ flowchart LR
 
 ```text
 GPS-Radar-Pico/
-├── main.py                                    # Main MicroPython firmware: Wi-Fi, API polling, math, OLED & LEDs
-├── setup_server.py                            # Fallback AP mode (192.168.4.1) & HTML config portal
-├── sh1106.py                                  # MicroPython I2C driver for the SH1106 128x64 OLED
-├── config.json                                # Configuration template (Wi-Fi, API URL, home coordinates)
-├── obudowa radaru poprawiona.step             # CAD model (STEP) for the 3D-printed enclosure
-├── 20260422_145841.jpg                        # Photo of the assembled prototype (glowing matrix view)
-├── 20260422_145844.jpg                        # Photo of the OLED telemetry screen
-├── Hardware                                   # Quick component notes
-├── Pico Config                                # Short Thonny deployment notes
-└── Pi Pico W wiring with OLED and led matrix  # Original wiring notes
+├── main.py                         # Main MicroPython firmware: Wi-Fi, API polling, math, OLED & LEDs
+├── setup_server.py                 # Fallback AP mode (192.168.4.1) & HTML config portal
+├── sh1106.py                       # MicroPython I2C driver for the SH1106 128x64 OLED
+├── config.json                     # Valid JSON configuration template (Wi-Fi, API, key, targets)
+├── server/
+│   ├── server.js                   # Express + pg REST API with optional X-API-Key auth
+│   ├── package.json                # Node.js dependencies and start script
+│   └── .env.example                # Environment variable template for DB and API key
+├── obudowa radaru poprawiona.step  # CAD model (STEP) for the 3D-printed enclosure
+├── 20260422_145841.jpg             # Photo of the assembled prototype (glowing matrix view)
+├── 20260422_145844.jpg             # Photo of the OLED telemetry screen (coordinates masked)
+└── .gitignore                      # Ignores node_modules, .env, Python cache, OS files
 ```
 
 ---
@@ -97,12 +104,10 @@ GPS-Radar-Pico/
 
 ### 1. VPS Backend Setup (Traccar + PostgreSQL + Express API)
 
-The original backend runs on an Ubuntu VPS using **Traccar Server**, **PostgreSQL**, and a minimal **Express** REST API managed by **PM2**.
-
 #### a) Update system & install Java (JRE)
 ```bash
 sudo apt update && sudo apt upgrade -y
-sudo apt install unzip default-jre -y
+sudo apt install -y unzip default-jre iptables-persistent
 ```
 
 #### b) Install & enable Traccar Server
@@ -113,26 +118,33 @@ sudo systemctl enable traccar
 ```
 
 #### c) Open firewall ports
-Required ports: `22` (SSH), `3000` (REST API), `5013` / `5023` (GPS device protocols), `8082` (Traccar web UI).
+Required ports:
+- `22` — SSH
+- `3000` — Express REST API
+- `5055` — **Traccar Client** smartphone app (OsmAnd protocol)
+- `5013` / `5023` — Hardware GPS trackers (adjust to your tracker's protocol port)
+- `8082` — Traccar web UI
+
 ```bash
 sudo iptables -I INPUT 1 -p tcp --dport 8082 -j ACCEPT
+sudo iptables -I INPUT 1 -p tcp --dport 5055 -j ACCEPT
 sudo iptables -I INPUT 1 -p tcp --dport 5023 -j ACCEPT
 sudo iptables -I INPUT 1 -p tcp --dport 5013 -j ACCEPT
 sudo iptables -I INPUT 1 -p tcp --dport 3000 -j ACCEPT
 sudo netfilter-persistent save
 ```
-You can verify the Traccar web interface at `http://<YOUR_SERVER_IP>:8082` (default credentials on fresh install: `admin` / `admin` — **change immediately**).
+Open `http://<YOUR_SERVER_IP>:8082` to access Traccar (default login on a fresh install: `admin` / `admin` — **change immediately**).
 
 #### d) Switch Traccar from H2 to PostgreSQL
 ```bash
-sudo apt install postgresql postgresql-contrib -y
+sudo apt install -y postgresql postgresql-contrib
 sudo -u postgres psql -c "CREATE DATABASE traccar;"
 sudo -u postgres psql -c "CREATE USER traccar WITH PASSWORD '<YOUR_DB_PASSWORD>';"
 sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE traccar TO traccar;"
 sudo -u postgres psql -d traccar -c "GRANT ALL ON SCHEMA public TO traccar;"
 ```
 
-Edit `/opt/traccar/conf/traccar.xml` and replace the default H2 entries with PostgreSQL:
+Edit `/opt/traccar/conf/traccar.xml` and replace the H2 database entries with PostgreSQL:
 ```xml
 <entry key='database.driver'>org.postgresql.Driver</entry>
 <entry key='database.url'>jdbc:postgresql://127.0.0.1:5432/traccar</entry>
@@ -151,86 +163,34 @@ Restart Traccar:
 sudo systemctl restart traccar
 ```
 
-#### e) Deploy the Node.js REST API
+#### e) Deploy the REST API from `server/`
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
 sudo apt install -y nodejs
 
-mkdir -p ~/my-api-gps && cd ~/my-api-gps
-npm init -y
-npm install express pg cors
+git clone https://github.com/kdzwigal/GPS-Radar-Pico.git
+cd GPS-Radar-Pico/server
+npm install
+cp .env.example .env
+nano .env   # Set DB_PASSWORD and strongly recommended API_KEY
 ```
 
-Create `server.js`:
-```js
-const express = require('express');
-const { Pool } = require('pg');
-const cors = require('cors');
+Available endpoints:
+- `GET /health` — liveness check
+- `GET /api/pozycja/:deviceId` — latest position (`latitude`, `longitude`, `speed`, `fixtime`)
+- `GET /api/trasa/:deviceId` — last 24 hours of track points from `tc_positions`
 
-const app = express();
-const port = 3000;
+When `API_KEY` is set in `.env`, requests to `/api/*` must include the `X-API-Key: <API_KEY>` header.
 
-app.use(cors());
-app.use(express.json());
-
-const pool = new Pool({
-  user: 'traccar',
-  host: '127.0.0.1',
-  database: 'traccar',
-  password: '<YOUR_DB_PASSWORD>',
-  port: 5432,
-});
-
-// Latest position for a device
-app.get('/api/pozycja/:deviceId', async (req, res) => {
-  try {
-    const result = await pool.query(
-      `SELECT latitude, longitude, speed, fixtime
-       FROM tc_positions
-       WHERE deviceid = $1
-       ORDER BY fixtime DESC LIMIT 1`,
-      [req.params.deviceId]
-    );
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'No data found' });
-    }
-    res.json(result.rows[0]);
-  } catch (error) {
-    res.status(500).json({ error: 'Database error' });
-  }
-});
-
-// Last 24h track for a device
-app.get('/api/trasa/:deviceId', async (req, res) => {
-  try {
-    const result = await pool.query(
-      `SELECT latitude, longitude, speed, fixtime
-       FROM tc_positions
-       WHERE deviceid = $1
-       AND fixtime >= NOW() - INTERVAL '24 HOURS'
-       ORDER BY fixtime ASC`,
-      [req.params.deviceId]
-    );
-    res.json(result.rows);
-  } catch (error) {
-    res.status(500).json({ error: 'Database error' });
-  }
-});
-
-app.listen(port, () => {
-  console.log(`API listening on port ${port}`);
-});
-```
-
-Run it persistently with PM2:
+Start persistently with PM2:
 ```bash
 sudo npm install -g pm2
-pm2 start server.js --name "api-gps"
+pm2 start server.js --name "gps-radar-api"
 pm2 save
 pm2 startup
 ```
 
-Configure any hardware GPS tracker or the **Traccar Client** smartphone app to report to your server.
+Configure any hardware GPS tracker or the **Traccar Client** smartphone app (server URL `http://<YOUR_SERVER_IP>:5055`) to report to your server.
 
 ---
 
@@ -242,32 +202,38 @@ Configure any hardware GPS tracker or the **Traccar Client** smartphone app to r
    - `setup_server.py`
    - `sh1106.py`
    - `config.json`
-3. Run `main.py` (it waits 3 seconds on boot so you can interrupt it in Thonny if needed).
+3. Run `main.py` (it waits 3 seconds on boot so you can stop it in Thonny if needed).
 
 #### Option A — Configure via built-in Wi-Fi portal (recommended)
-On first boot (when `ssid` is empty or Wi-Fi fails), the Pico W displays setup instructions on the OLED:
+On first boot (when `ssid` or `api_url` is empty, or Wi-Fi fails), the Pico W starts a setup AP:
 1. Connect to Wi-Fi network **`picosetup`** (password: **`password`**).
 2. Open **`http://192.168.4.1`** in your browser.
-3. Fill in your Wi-Fi SSID, password, API URL (ending in `/<deviceId>`, e.g., `http://<SERVER>:3000/api/pozycja/1`), and home coordinates (or tap **Get current location**).
-4. Click **SAVE and START** — `config.json` is written and the Pico W reboots automatically.
+3. Enter your Wi-Fi SSID, password, API base URL (e.g., `http://<SERVER_IP>:3000/api/pozycja`), optional API key, and home coordinates.
+   > **Note on browser geolocation:** Modern mobile browsers block `navigator.geolocation` over plain HTTP (`http://192.168.4.1`). Copy your latitude/longitude directly from Google Maps and paste them into the form.
+4. Click **SAVE and START** — `config.json` is saved and the Pico W restarts automatically.
 
 #### Option B — Edit `config.json` directly
 ```json
 {
-  "home_lat": 0.000000,
-  "home_lon": 0.000000,
-  "api_url": "https://your.url/api/pozycja/1",
-  "ssid": "your.wifi.name",
-  "password": "your.wifi.pass"
+  "ssid": "your-wifi-name",
+  "password": "your-wifi-password",
+  "api_url": "http://YOUR_SERVER_IP:3000/api/pozycja",
+  "api_key": "your-api-key-if-enabled",
+  "home_lat": 52.2297,
+  "home_lon": 21.0122,
+  "targets": [
+    {"id": 1, "name": "GPS"},
+    {"id": 3, "name": "APP"}
+  ]
 }
 ```
-> `main.py` trims the trailing `/<deviceId>` segment from `api_url` (`rsplit('/', 1)[0]`) and polls IDs `3` (`APP`, default) and `1` (`GPS`) when toggled with the button on `GP15`. Adjust `target_id` / `target_names` in `main.py` to match your Traccar device IDs.
+> Both `http://HOST:3000/api/pozycja` and `http://HOST:3000/api/pozycja/1` are accepted—`main.py` automatically strips a trailing numeric ID segment and queries each entry in `targets`. The first entry (`id: 1` by default) is active on boot.
 
 ---
 
 ### 3. Enclosure (3D Printing)
 
-Import [`obudowa radaru poprawiona.step`](obudowa%20radaru%20poprawiona.step) into Fusion 360 or your slicer. Printing in a **translucent / natural filament** lets the 8×8 WS2812B LED matrix diffuse evenly across the front face.
+Import [`obudowa radaru poprawiona.step`](obudowa%20radaru%20poprawiona.step) into Fusion 360 or your slicer. Printing in a **translucent / natural filament** diffuses the 8×8 WS2812B LED matrix evenly across the front face.
 
 ---
 
